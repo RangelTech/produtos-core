@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="{{LANG}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,14 +8,14 @@
 <meta name="robots" content="noindex">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/q/_/quiz.css?v=1">
+<link rel="stylesheet" href="/q/_/quiz.css?v=2">
 </head>
-<body data-porta="{{PORTA}}">
+<body data-porta="{{PORTA}}" data-lang="{{LANG}}">
 <div class="fundo" aria-hidden="true"></div>
 <header class="topo"><span class="marca" id="marca"></span><div class="barra" aria-hidden="true"><i id="progresso"></i></div></header>
-<main id="app" aria-live="polite"><div class="carregando-ini">Carregando…</div></main>
+<main id="app" aria-live="polite"><div class="carregando-ini">…</div></main>
 <footer class="rodape"><span id="rodape"></span></footer>
 <script src="https://cakto-sdk.pages.dev/cakto-sdk.min.js" defer></script>
-<script src="/q/_/quiz.js?v=1" defer></script>
+<script src="/q/_/quiz.js?v=2" defer></script>
 </body>
 </html>

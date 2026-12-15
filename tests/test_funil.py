@@ -95,3 +95,34 @@ def test_combo_inexistente_da_erro_claro(tmp_path):
     r = c.post("/api/funil/pagar", json={"lead": l["lead"], "itens": ["zap"], "metodo": "pix", "fingerprint": "abcdefgh12",
                                          "cliente": {"nome": "Ana Souza", "email": "a@b.co", "whatsapp": "62999998888", "cpf": CPF}})
     assert r.status_code == 400 and "combinação" in r.json()["detail"]
+
+
+def test_global_ingles_em_dolar_so_cartao(tmp_path):
+    estado = {}
+    (tmp_path / "q").mkdir()
+    (tmp_path / "q" / "teste.json").write_text(json.dumps({"titulo": "Teste", "passos": []}), encoding="utf-8")
+    (tmp_path / "q" / "en").mkdir()
+    (tmp_path / "q" / "en" / "teste.json").write_text(json.dumps({"titulo": "Test", "passos": []}), encoding="utf-8")
+    of = {"teste": {"principal": funil.Oferta("principal", "Plan", 9.9, "ofA", preco_usd=4.9, oferta_usd="ofUSD"),
+                    "guia": funil.Oferta("guia", "Guide", 5.0, "ofG", preco_usd=2.9, oferta_usd="ofGU")}}
+    f = funil.Funil(produto="t", marca="Marca", pasta_quizzes=str(tmp_path / "q"), pasta_dados=str(tmp_path / "d"), ofertas=of,
+                    previa=lambda l: {"titulo": l["lang"]}, gerar=lambda l, it: [], cakto=funil.Cakto("id", "sec", transport=cakto_falsa(estado)),
+                    base_url="https://x", combos={"teste": {"guia": "ofAG"}}, combos_usd={"teste": {"guia": "ofAGU"}})
+    app = FastAPI(); funil.registrar(app, f); c = TestClient(app)
+    q = c.get("/api/funil/quiz/teste?lang=en").json()
+    assert q["lang"] == "en" and q["moeda"] == "USD" and q["titulo"] == "Test" and q["idiomas"] == ["pt", "en"]
+    assert [o["preco"] for o in q["ofertas"]] == [4.9, 2.9] and "oferta_usd" not in q["ofertas"][0]
+    assert c.get("/api/funil/quiz/teste?lang=fr").json()["lang"] == "pt"  # sem tradução: português
+    assert 'lang="en"' in c.get("/en/q/teste").text and c.get("/xx/q/teste").status_code == 404
+    l = c.post("/api/funil/lead", json={"porta": "teste", "respostas": {}, "dados": {"nome": "John Smith", "_lang": "zz"}, "lang": "en"}).json()
+    assert l["previa"]["titulo"] == "en"
+    cli = {"nome": "John Smith", "email": "j@x.co", "whatsapp": "+1 202 555 0123"}
+    r = c.post("/api/funil/pagar", json={"lead": l["lead"], "itens": [], "metodo": "pix", "fingerprint": "abcdefgh12", "cliente": cli})
+    assert r.status_code == 400 and "card only" in r.json()["detail"]
+    r = c.post("/api/funil/pagar", json={"lead": l["lead"], "itens": ["guia"], "metodo": "credit_card", "fingerprint": "abcdefgh12",
+                                         "cliente": cli, "card_token": "tk", "antifraude": "af"}).json()
+    corpo = estado["corpo"]
+    assert corpo["items"][0]["offerId"] == "ofAGU" and "docType" not in corpo["customer"] and corpo["customer"]["phone"] == "12025550123"
+    assert r["valor"] == 7.8
+    pt = c.get("/api/funil/quiz/teste").json()
+    assert pt["moeda"] == "BRL" and pt["ofertas"][0]["preco"] == 9.9

@@ -172,6 +172,64 @@ class Oferta:
     descricao: str = ""
     de: float = 0.0      # preço "de" riscado (opcional)
     recorrente: bool = False
+    preco_usd: float = 0.0   # fora do Brasil: cartão em dólar (Pix só existe em BRL)
+    oferta_usd: str = ""     # oferta da Cakto no produto-irmão em USD
+
+
+IDIOMAS = ("pt", "en", "es", "fr")
+MSG = {  # mensagens do servidor que o cliente vê, por idioma
+    "Confere o e-mail.": {"en": "Check your e-mail.", "es": "Revisa tu correo.", "fr": "Vérifiez votre e-mail."},
+    "Escreve o nome completo.": {"en": "Type your full name.", "es": "Escribe tu nombre completo.", "fr": "Indiquez votre nom complet."},
+    "Confere o WhatsApp com DDD.": {"en": "Check your WhatsApp number with country code.", "es": "Revisa tu WhatsApp con código de país.",
+                                    "fr": "Vérifiez votre WhatsApp avec l'indicatif du pays."},
+    "Recarrega a página e tenta de novo.": {"en": "Reload the page and try again.", "es": "Recarga la página e inténtalo de nuevo.",
+                                            "fr": "Rechargez la page et réessayez."},
+    "Essa combinação não está disponível. Desmarca um dos adicionais e tenta de novo.": {
+        "en": "This combination is not available. Uncheck one add-on and try again.",
+        "es": "Esta combinación no está disponible. Desmarca un adicional e inténtalo de nuevo.",
+        "fr": "Cette combinaison n'est pas disponible. Décochez un supplément et réessayez."},
+    "Não deu para validar o cartão. Confere os dados e tenta de novo.": {
+        "en": "We couldn't validate the card. Check the details and try again.",
+        "es": "No pudimos validar la tarjeta. Revisa los datos e inténtalo de nuevo.",
+        "fr": "Impossible de valider la carte. Vérifiez les informations et réessayez."},
+    "O pagamento está indisponível agora. Tenta de novo em instantes.": {
+        "en": "Payment is unavailable right now. Try again in a moment.", "es": "El pago no está disponible ahora. Inténtalo en un momento.",
+        "fr": "Le paiement est indisponible. Réessayez dans un instant."},
+    "Não deu para concluir o pagamento. Tenta de novo.": {"en": "We couldn't complete the payment. Try again.",
+                                                          "es": "No pudimos completar el pago. Inténtalo de nuevo.",
+                                                          "fr": "Impossible de finaliser le paiement. Réessayez."},
+    "Sessão expirada. Refaz o teste, leva 1 minuto.": {"en": "Session expired. Take the quiz again, it takes 1 minute.",
+                                                       "es": "La sesión expiró. Haz el test de nuevo, toma 1 minuto.",
+                                                       "fr": "Session expirée. Refaites le test, cela prend 1 minute."},
+    "Confere os dados e tenta de novo.": {"en": "Check your answers and try again.", "es": "Revisa tus datos e inténtalo de nuevo.",
+                                          "fr": "Vérifiez vos réponses et réessayez."},
+    "Fora do Brasil o pagamento é só no cartão.": {"en": "Outside Brazil, payment is by card only.",
+                                                   "es": "Fuera de Brasil, el pago es solo con tarjeta.",
+                                                   "fr": "Hors du Brésil, le paiement se fait uniquement par carte."},
+}
+EMAIL = {
+    "pt": ("{marca}: seu material está pronto", "Oi, {nome}! Aqui está o que você comprou:", "O link é seu: guarde este e-mail."),
+    "en": ("{marca}: your material is ready", "Hi, {nome}! Here is what you bought:", "This link is yours: keep this e-mail."),
+    "es": ("{marca}: tu material está listo", "¡Hola, {nome}! Aquí está lo que compraste:", "El enlace es tuyo: guarda este correo."),
+    "fr": ("{marca} : votre contenu est prêt", "Bonjour {nome} ! Voici ce que vous avez acheté :", "Ce lien est à vous : gardez cet e-mail."),
+}
+
+
+def idioma(lang) -> str:
+    l = str(lang or "").lower()[:2]
+    return l if l in IDIOMAS else "pt"
+
+
+def traduz(msg: str, lang: str) -> str:
+    return (MSG.get(msg) or {}).get(lang, msg)
+
+
+def telefone_intl(tel) -> str:
+    """Telefone fora do Brasil: só dígitos com o código do país (E.164 sem o +)."""
+    d = so_digitos(tel)
+    if not 8 <= len(d) <= 15:
+        raise FunilErro("Confere o WhatsApp com DDD.")
+    return d
 
 
 @dataclass
@@ -195,6 +253,7 @@ class Funil:
     # A API da Cakto aceita 1 item por cobrança: produto + adicionais viram uma oferta-combo cadastrada na Cakto.
     # porta -> {"ano2027+zap": "<oferta>"}; a chave é a lista de adicionais em ordem alfabética, unida por "+".
     combos: dict[str, dict[str, str]] = field(default_factory=dict)
+    combos_usd: dict[str, dict[str, str]] = field(default_factory=dict)  # mesmas chaves, ofertas do produto em USD
 
     def __post_init__(self):
         self.db = Banco(str(Path(self.pasta_dados) / "funil.db"))
@@ -204,37 +263,53 @@ class Funil:
         self._trava = threading.Lock()
 
     # --------------------------------------------------------------- quiz
-    def quiz(self, porta: str) -> dict:
+    def moeda(self, porta: str, lang: str, moeda: str = "") -> str:
+        """BRL (Pix e cartão) no Brasil; USD (só cartão) fora, se a porta tiver ofertas em dólar."""
+        ofs = self.ofertas.get(porta, {})
+        tem_usd = bool(ofs) and all(o.oferta_usd for o in ofs.values())
+        quer = (moeda or "").upper() or ("BRL" if lang == "pt" else "USD")
+        return "USD" if quer == "USD" and tem_usd else "BRL"
+
+    def quiz(self, porta: str, lang: str = "pt", moeda: str = "") -> dict:
         if not re.fullmatch(r"[a-z0-9-]{2,40}", porta or ""):
             raise FunilErro("Página não encontrada.", 404)
-        p = Path(self.pasta_quizzes) / f"{porta}.json"
+        lang = idioma(lang)
+        p = Path(self.pasta_quizzes) / lang / f"{porta}.json"
+        if lang == "pt" or not p.exists():  # sem tradução dessa porta: abre em português
+            p, lang = Path(self.pasta_quizzes) / f"{porta}.json", "pt"
         if not p.exists():
             raise FunilErro("Página não encontrada.", 404)
         q = json.loads(p.read_text(encoding="utf-8"))
+        q["lang"] = lang
+        q["idiomas"] = ["pt"] + [l for l in IDIOMAS[1:] if (Path(self.pasta_quizzes) / l / f"{porta}.json").exists()]
+        q["moeda"] = self.moeda(porta, lang, moeda)
         q["porta"] = porta
         q["marca"] = self.marca
         q["tema"] = {**self.tema, **(q.get("tema") or {})}
-        q["ofertas"] = [vars(o) | {"oferta_cakto": None} for o in self.ofertas.get(porta, {}).values()]
+        usd = q["moeda"] == "USD"
+        q["ofertas"] = [{k: v for k, v in vars(o).items() if k not in ("oferta_cakto", "oferta_usd", "preco_usd")}
+                        | {"oferta_cakto": None, "preco": o.preco_usd if usd else o.preco} for o in self.ofertas.get(porta, {}).values()]
         q["sdk_client_id"] = self.sdk_client_id
         q["pixel_id"] = self.pixel_id
         q["pagamento_ativo"] = self.cakto.ligado
         return q
 
-    def criar_lead(self, porta: str, respostas: dict, dados: dict, origem: str = "") -> dict:
-        self.quiz(porta)  # valida a porta
+    def criar_lead(self, porta: str, respostas: dict, dados: dict, origem: str = "", lang: str = "pt", moeda: str = "") -> dict:
+        q = self.quiz(porta, lang, moeda)  # valida a porta
         if not isinstance(respostas, dict) or not isinstance(dados, dict):
             raise FunilErro("Respostas inválidas.")
-        dados = {k: str(v)[:200] for k, v in dados.items()}
+        dados = {k: str(v)[:200] for k, v in dados.items() if not str(k).startswith("_")}
+        dados["_lang"], dados["_moeda"] = q["lang"], q["moeda"]
         respostas = {str(k)[:60]: (v if isinstance(v, (list, int, float)) else str(v)[:300]) for k, v in respostas.items()}
         lid = secrets.token_urlsafe(12)
-        lead = {"id": lid, "porta": porta, "respostas": respostas, "dados": dados}
+        lead = {"id": lid, "porta": porta, "respostas": respostas, "dados": dados, "lang": q["lang"]}
         try:
             prev = self.previa(lead)
         except FunilErro:
             raise
         except Exception as e:  # dado estranho não pode derrubar a página
             log.exception("previa falhou: %s", e)
-            raise FunilErro("Confere os dados e tenta de novo.")
+            raise FunilErro(traduz("Confere os dados e tenta de novo.", q["lang"]))
         self.db.ex("INSERT INTO funil_leads VALUES (?,?,?,?,?,?,?)", lid, porta, json.dumps(respostas, ensure_ascii=False),
                    json.dumps(dados, ensure_ascii=False), json.dumps(prev, ensure_ascii=False), origem[:200], time.time())
         return {"lead": lid, "previa": prev}
@@ -243,37 +318,51 @@ class Funil:
         r = self.db.um("SELECT * FROM funil_leads WHERE id=?", lid)
         if not r:
             raise FunilErro("Sessão expirada. Refaz o teste, leva 1 minuto.", 404)
-        return {"id": r["id"], "porta": r["porta"], "respostas": json.loads(r["respostas"]), "dados": json.loads(r["dados"]),
-                "previa": json.loads(r["previa"] or "{}")}
+        dados = json.loads(r["dados"])
+        return {"id": r["id"], "porta": r["porta"], "respostas": json.loads(r["respostas"]), "dados": dados,
+                "previa": json.loads(r["previa"] or "{}"), "lang": idioma(dados.get("_lang")), "moeda": dados.get("_moeda") or "BRL"}
 
     # --------------------------------------------------------------- pagamento
     def pagar(self, lid: str, itens: list[str], metodo: str, cliente: dict, fingerprint: str, ip: str = "",
               card_token: str = "", antifraude: str = "") -> dict:
         lead = self.lead(lid)
+        try:
+            return self._pagar(lead, itens, metodo, cliente, fingerprint, ip, card_token, antifraude)
+        except FunilErro as e:
+            raise FunilErro(traduz(str(e), lead["lang"]), e.status)
+
+    def _pagar(self, lead: dict, itens: list[str], metodo: str, cliente: dict, fingerprint: str, ip: str,
+               card_token: str, antifraude: str) -> dict:
+        lid, usd = lead["id"], lead["moeda"] == "USD"
         catalogo = self.ofertas.get(lead["porta"], {})
         if "principal" not in catalogo:
             raise FunilErro("Produto indisponível.", 404)
         itens = ["principal"] + [i for i in dict.fromkeys(itens or []) if i in catalogo and i != "principal"]
         if metodo not in ("pix", "credit_card"):
             raise FunilErro("Escolhe Pix ou cartão.")
+        if usd and metodo != "credit_card":
+            raise FunilErro("Fora do Brasil o pagamento é só no cartão.")
         nome = str(cliente.get("nome") or lead["dados"].get("nome") or "").strip()[:120]
         email = str(cliente.get("email") or lead["dados"].get("email") or "").strip().lower()[:160]
         if len(nome.split()) < 2:
             raise FunilErro("Escreve o nome completo.")
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             raise FunilErro("Confere o e-mail.")
-        if not cpf_valido(cliente.get("cpf")):
+        if not usd and not cpf_valido(cliente.get("cpf")):
             raise FunilErro("Confere o CPF: ele precisa ser válido.")
         if not re.fullmatch(r"[\w-]{8,120}", fingerprint or ""):
             raise FunilErro("Recarrega a página e tenta de novo.")
-        tel = telefone_e164(cliente.get("whatsapp") or lead["dados"].get("whatsapp"))
+        tel = (telefone_intl if usd else telefone_e164)(cliente.get("whatsapp") or lead["dados"].get("whatsapp"))
         extras = "+".join(sorted(itens[1:]))
-        oferta = catalogo["principal"].oferta_cakto if not extras else (self.combos.get(lead["porta"]) or {}).get(extras)
+        if usd:
+            oferta = catalogo["principal"].oferta_usd if not extras else (self.combos_usd.get(lead["porta"]) or {}).get(extras)
+        else:
+            oferta = catalogo["principal"].oferta_cakto if not extras else (self.combos.get(lead["porta"]) or {}).get(extras)
         if not oferta:
             raise FunilErro("Essa combinação não está disponível. Desmarca um dos adicionais e tenta de novo.")
         corpo = {"paymentMethod": metodo, "items": [{"offerId": oferta, "quantity": 1}],
-                 "customer": {"name": nome, "email": email, "phone": tel, "fingerprint": fingerprint, "docType": "cpf",
-                              "docNumber": so_digitos(cliente.get("cpf")), **({"ip": ip} if ip else {})}}
+                 "customer": {"name": nome, "email": email, "phone": tel, "fingerprint": fingerprint, **({"ip": ip} if ip else {}),
+                              **({} if usd else {"docType": "cpf", "docNumber": so_digitos(cliente.get("cpf"))})}}
         if metodo == "credit_card":
             if not card_token or not antifraude:
                 raise FunilErro("Não deu para validar o cartão. Confere os dados e tenta de novo.")
@@ -291,7 +380,7 @@ class Funil:
         try:  # a Cakto pode somar taxa ao Pix: vale o que ela cobrou
             valor = round(float(p.get("amount")), 2)
         except (TypeError, ValueError):
-            valor = round(sum(catalogo[i].preco for i in itens), 2)
+            valor = round(sum((catalogo[i].preco_usd if usd else catalogo[i].preco) for i in itens), 2)
         pix = (p.get("pix") or {}).get("qrCode") or ""
         dados = dict(lead["dados"], nome=nome, email=email, whatsapp=tel)
         self.db.ex("UPDATE funil_leads SET dados=? WHERE id=?", json.dumps(dados, ensure_ascii=False), lid)
@@ -355,10 +444,11 @@ class Funil:
                        token, json.dumps(nomes), time.time(), pid)
             if self.enviar_email and lead["dados"].get("email"):
                 links = "".join(f'<p><a href="{self.base_url}/e/{token}/{n}">{n}</a></p>' for n in nomes)
+                assunto, oi, fim = EMAIL[lead["lang"]]
+                primeiro = (lead["dados"].get("nome") or "").split(" ")[0]
                 try:
-                    self.enviar_email(lead["dados"]["email"], f"{self.marca}: seu material está pronto",
-                                      f"<p>Oi, {lead['dados'].get('nome', '').split(' ')[0]}! Aqui está o que você comprou:</p>{links}"
-                                      f"<p>O link é seu: guarde este e-mail.</p>")
+                    self.enviar_email(lead["dados"]["email"], assunto.format(marca=self.marca),
+                                      f"<p>{oi.format(nome=primeiro)}</p>{links}<p>{fim}</p>")
                 except Exception as e:
                     log.warning("e-mail de entrega falhou (%s): %s", pid, e)
             if self.ativar_bump:
@@ -415,15 +505,27 @@ def registrar(app, f: Funil) -> Funil:
 
     pagina = _estatico("quiz.html")
 
-    @app.get("/q/{porta}", response_class=HTMLResponse)
-    def funil_pagina(porta: str):
+    def _pag(porta: str, lang: str):
         try:
-            q = f.quiz(porta)
+            q = f.quiz(porta, lang)
         except FunilErro as e:
-            return HTMLResponse("<h1>Página não encontrada</h1>", status_code=e.status)
+            return HTMLResponse("<h1>404</h1>", status_code=e.status)
         titulo = str(q.get("titulo_pagina") or q.get("titulo") or f.marca).replace("<", "")
-        return HTMLResponse(pagina.replace("{{TITULO}}", titulo).replace("{{PORTA}}", porta)
+        return HTMLResponse(pagina.replace("{{TITULO}}", titulo).replace("{{PORTA}}", porta).replace("{{LANG}}", q["lang"])
                             .replace("{{DESCRICAO}}", str(q.get("descricao") or "").replace('"', "'").replace("<", "")))
+
+    @app.get("/q/{porta}", response_class=HTMLResponse)
+    def funil_pagina(porta: str, request: Request):
+        lang = request.query_params.get("lang") or ""
+        if not lang:  # sem ?lang, usa o idioma do navegador
+            lang = (request.headers.get("accept-language") or "pt")[:2]
+        return _pag(porta, lang)
+
+    @app.get("/{lang}/q/{porta}", response_class=HTMLResponse)
+    def funil_pagina_lang(lang: str, porta: str):
+        if lang not in IDIOMAS:
+            return HTMLResponse("<h1>404</h1>", status_code=404)
+        return _pag(porta, lang)
 
     @app.get("/q/_/quiz.js")
     def funil_js():
@@ -434,9 +536,9 @@ def registrar(app, f: Funil) -> Funil:
         return Response(_estatico("quiz.css"), media_type="text/css", headers={"Cache-Control": "max-age=300"})
 
     @app.get("/api/funil/quiz/{porta}")
-    def funil_quiz(porta: str):
+    def funil_quiz(porta: str, lang: str = "pt", moeda: str = ""):
         try:
-            return f.quiz(porta)
+            return f.quiz(porta, lang, moeda)
         except FunilErro as e:
             return erro(e)
 
@@ -445,7 +547,8 @@ def registrar(app, f: Funil) -> Funil:
         try:
             b = await request.json()
             return f.criar_lead(str(b.get("porta") or ""), b.get("respostas") or {}, b.get("dados") or {},
-                                str(b.get("origem") or request.headers.get("referer") or ""))
+                                str(b.get("origem") or request.headers.get("referer") or ""), str(b.get("lang") or "pt"),
+                                str(b.get("moeda") or ""))
         except FunilErro as e:
             return erro(e)
         except ValueError:
