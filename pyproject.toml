@@ -1,9 +1,9 @@
 [project]
 name = "produtos-core"
-version = "0.1.24"
+version = "0.1.25"
 description = "Biblioteca compartilhada dos produtos Rangel Tech: banco Postgres compatível com o SQLite dos produtos, migração e (próximas versões) identidade, login e armazenamento S3."
 requires-python = ">=3.11"
-dependencies = ["psycopg[binary]>=3.2", "minio>=7.2"]
+dependencies = ["psycopg[binary]>=3.2", "minio>=7.2", "httpx>=0.27", "segno>=1.6"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -11,6 +11,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["produtos_core"]
+
+[tool.setuptools.package-data]
+produtos_core = ["static/*.js", "static/funil/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]  # modelos/ guarda arquivos de teste copiados para os produtos; não rodam aqui

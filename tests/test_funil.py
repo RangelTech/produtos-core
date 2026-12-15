@@ -1,0 +1,86 @@
+"""Funil de entrega rápida: quiz → lead → Pix → aprovação → entrega (Cakto simulada)."""
+import json, time
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from produtos_core import funil
+
+CPF = "52998224725"
+
+
+def cakto_falsa(estado):
+    def h(req: httpx.Request):
+        if req.url.path.endswith("/token/"):
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 36000})
+        if req.url.path.endswith("/payments/") and req.method == "POST":
+            estado["corpo"] = json.loads(req.content)
+            return httpx.Response(201, json={"id": "ped1", "status": "waiting_payment", "pix": {"qrCode": "000201PIX"}})
+        if "/orders/" in req.url.path:
+            return httpx.Response(200, json={"id": "ped1", "status": estado.get("status", "waiting_payment")})
+        return httpx.Response(404)
+    return httpx.MockTransport(h)
+
+
+def montar(tmp_path, estado, ativados=None, emails=None):
+    (tmp_path / "q").mkdir()
+    (tmp_path / "q" / "teste.json").write_text(json.dumps({"titulo": "Teste", "passos": [{"id": "x", "tipo": "escolha", "pergunta": "?", "opcoes": [{"v": "a", "t": "A"}]}]}), encoding="utf-8")
+    of = {"teste": {"principal": funil.Oferta("principal", "Plano", 9.9, "ofA"), "zap": funil.Oferta("zap", "Zap", 14.9, "ofZ", recorrente=True)}}
+    f = funil.Funil(produto="t", marca="Marca", pasta_quizzes=str(tmp_path / "q"), pasta_dados=str(tmp_path / "d"), ofertas=of,
+                    previa=lambda l: {"titulo": "Oi " + l["dados"].get("nome", "")}, gerar=lambda l, it: [("plano.pdf", b"%PDF-1.4 x", "application/pdf")],
+                    cakto=funil.Cakto("id", "sec", transport=cakto_falsa(estado)), base_url="https://x", webhook_segredo="s3",
+                    enviar_email=(lambda to, a, h: emails.append((to, a))) if emails is not None else None,
+                    ativar_bump=(lambda l, i: ativados.append(i)) if ativados is not None else None)
+    app = FastAPI(); funil.registrar(app, f)
+    return TestClient(app), f
+
+
+def esperar_entrega(c, pid):
+    for _ in range(50):
+        s = c.get(f"/api/funil/status/{pid}").json()
+        if s["arquivos"]:
+            return s
+        time.sleep(0.05)
+    return s
+
+
+def test_fluxo_completo_pix(tmp_path):
+    estado, ativ, mails = {}, [], []
+    c, f = montar(tmp_path, estado, ativ, mails)
+    assert c.get("/q/teste").status_code == 200
+    q = c.get("/api/funil/quiz/teste").json()
+    assert all(o["oferta_cakto"] is None for o in q["ofertas"])  # id da oferta não vaza
+    l = c.post("/api/funil/lead", json={"porta": "teste", "respostas": {"x": "a"}, "dados": {"nome": "Ana Souza", "email": "a@b.co"}}).json()
+    assert l["previa"]["titulo"] == "Oi Ana Souza"
+    p = c.post("/api/funil/pagar", json={"lead": l["lead"], "itens": ["zap", "naoexiste"], "metodo": "pix", "fingerprint": "abcdefgh12",
+                                         "cliente": {"nome": "Ana Souza", "email": "a@b.co", "whatsapp": "62999998888", "cpf": CPF}}).json()
+    assert p["pix"]["copia_e_cola"] == "000201PIX" and p["valor"] == 24.8
+    assert [i["offerId"] for i in estado["corpo"]["items"]] == ["ofA", "ofZ"]
+    assert c.get(f"/api/funil/status/{p['id']}").json()["pago"] is False
+    estado["status"] = "paid"
+    s = esperar_entrega(c, p["id"])
+    assert s["pago"] and s["arquivos"]
+    assert c.get(s["arquivos"][0]).content.startswith(b"%PDF")
+    assert ativ == ["zap"] and mails and mails[0][0] == "a@b.co"
+
+
+def test_webhook_confirma_e_valida_segredo(tmp_path):
+    estado = {}
+    c, f = montar(tmp_path, estado)
+    l = c.post("/api/funil/lead", json={"porta": "teste", "respostas": {}, "dados": {"nome": "Ana Souza"}}).json()
+    p = c.post("/api/funil/pagar", json={"lead": l["lead"], "itens": [], "metodo": "pix", "fingerprint": "abcdefgh12",
+                                         "cliente": {"nome": "Ana Souza", "email": "a@b.co", "whatsapp": "62999998888", "cpf": CPF}}).json()
+    assert c.post("/api/funil/cakto", json={"secret": "errado", "event": "purchase_approved", "data": {"id": p["id"]}}).status_code == 401
+    assert c.post("/api/funil/cakto", json={"secret": "s3", "event": "purchase_approved", "data": {"id": "outro"}}).json()["ok"] == "ignorado"
+    assert c.post("/api/funil/cakto", json={"secret": "s3", "event": "purchase_approved", "data": {"id": p["id"]}}).json()["ok"] == "ok"
+    assert esperar_entrega(c, p["id"])["arquivos"]
+
+
+def test_validacoes(tmp_path):
+    c, f = montar(tmp_path, {})
+    assert c.get("/api/funil/quiz/../x").status_code == 404
+    assert c.get("/q/naoexiste").status_code == 404
+    l = c.post("/api/funil/lead", json={"porta": "teste", "respostas": {}, "dados": {}}).json()
+    r = c.post("/api/funil/pagar", json={"lead": l["lead"], "metodo": "pix", "fingerprint": "abcdefgh12",
+                                         "cliente": {"nome": "Ana Souza", "email": "a@b.co", "whatsapp": "62999998888", "cpf": "11111111111"}})
+    assert r.status_code == 400 and "CPF" in r.json()["detail"]
+    assert c.get("/e/../../etc/passwd").status_code == 404
