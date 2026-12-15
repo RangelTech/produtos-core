@@ -101,3 +101,4 @@ h2{font-size:clamp(24px,6vw,30px);margin:6px 0 12px}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 .valor-pix { font-family: var(--titulo, inherit); font-size: 22px; font-weight: 700; color: var(--cor2); margin: 4px 0 6px; }
+.btn.zap{background:#22c55e;color:#04210f}

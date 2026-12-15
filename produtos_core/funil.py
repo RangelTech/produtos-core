@@ -161,6 +161,10 @@ class Banco:
         with self.t:
             self.c.execute(sql, p)
 
+    def todos(self, sql, *p) -> list[dict]:
+        with self.t:
+            return [dict(r) for r in self.c.execute(sql, p).fetchall()]
+
 
 # ----------------------------------------------------------------------------------------------- funil
 @dataclass
@@ -254,6 +258,10 @@ class Funil:
     # porta -> {"ano2027+zap": "<oferta>"}; a chave é a lista de adicionais em ordem alfabética, unida por "+".
     combos: dict[str, dict[str, str]] = field(default_factory=dict)
     combos_usd: dict[str, dict[str, str]] = field(default_factory=dict)  # mesmas chaves, ofertas do produto em USD
+    # Botões extras na entrega (ex.: link do WhatsApp da IA): lead -> [(texto, url)]
+    links_entrega: Callable[[dict], list] | None = None
+    # Webhook da Cakto que não é de pedido do funil (ex.: renovação mensal da IA): corpo -> tratou?
+    webhook_extra: Callable[[dict], bool] | None = None
 
     def __post_init__(self):
         self.db = Banco(str(Path(self.pasta_dados) / "funil.db"))
@@ -407,7 +415,13 @@ class Funil:
                 pass
         pago = r["status"] in PAGO
         arquivos = json.loads(r["arquivos"] or "[]")
-        return {"pago": pago, "recusado": r["status"] in RECUSADO, "entregue": bool(r["entregue_em"]),
+        extras = []
+        if pago and r["entregue_em"] and self.links_entrega:
+            try:
+                extras = [{"t": t, "u": u} for t, u in (self.links_entrega(self.lead(r["lead"])) or [])]
+            except Exception as e:  # noqa: BLE001
+                log.warning("links extras: %s", e)
+        return {"pago": pago, "recusado": r["status"] in RECUSADO, "entregue": bool(r["entregue_em"]), "extras": extras,
                 "arquivos": [f"/e/{r['token']}/{a}" for a in arquivos] if pago and r["token"] else [],
                 "erro": bool(r["erro"]) and not r["entregue_em"]}
 
@@ -442,8 +456,18 @@ class Funil:
                 nomes.append(nome)
             self.db.ex("UPDATE funil_pedidos SET token=?, arquivos=?, entregue_em=?, erro=NULL WHERE id=?",
                        token, json.dumps(nomes), time.time(), pid)
+            if self.ativar_bump:  # antes do e-mail: o bump de IA gera o link do WhatsApp que vai junto
+                for i in itens:
+                    if i != "principal":
+                        try:
+                            self.ativar_bump(lead, i)
+                        except Exception as e:
+                            log.warning("ativar bump %s falhou (%s): %s", i, pid, e)
             if self.enviar_email and lead["dados"].get("email"):
                 links = "".join(f'<p><a href="{self.base_url}/e/{token}/{n}">{n}</a></p>' for n in nomes)
+                for t, u in ((self.links_entrega(lead) or []) if self.links_entrega else []):
+                    links += f'<p><a href="{u}"><b>{t}</b></a></p>'
+
                 assunto, oi, fim = EMAIL[lead["lang"]]
                 primeiro = (lead["dados"].get("nome") or "").split(" ")[0]
                 try:
@@ -451,13 +475,6 @@ class Funil:
                                       f"<p>{oi.format(nome=primeiro)}</p>{links}<p>{fim}</p>")
                 except Exception as e:
                     log.warning("e-mail de entrega falhou (%s): %s", pid, e)
-            if self.ativar_bump:
-                for i in itens:
-                    if i != "principal":
-                        try:
-                            self.ativar_bump(lead, i)
-                        except Exception as e:
-                            log.warning("ativar bump %s falhou (%s): %s", i, pid, e)
         except Exception as e:
             log.exception("entrega falhou %s", pid)
             self.db.ex("UPDATE funil_pedidos SET erro=? WHERE id=?", str(e)[:300], pid)
@@ -482,6 +499,8 @@ class Funil:
             data = data[0] if data else {}
         pid = str(data.get("id") or "")
         if not pid or not self.db.um("SELECT id FROM funil_pedidos WHERE id=?", pid):
+            if self.webhook_extra and self.webhook_extra(corpo):
+                return "ok"
             return "ignorado"
         if ev == "purchase_approved":
             self.confirmar(pid)

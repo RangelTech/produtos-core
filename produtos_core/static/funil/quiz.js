@@ -213,7 +213,7 @@
         await new Promise((r) => setTimeout(r, k < 3 ? 2500 : 4000))
         try {
           const s = await fetch('/api/funil/status/' + id).then((r) => r.json())
-          if (s.pago) { sucesso(); if (s.arquivos && s.arquivos.length) return entregar(s.arquivos) }
+          if (s.pago) { sucesso(); if (s.arquivos && s.arquivos.length) return entregar(s.arquivos, s.extras || []) }
           if (s.recusado) { $('v-pix').hidden = true; $('ck').hidden = false; return msg(T.recusado, true) }
           if (s.erro) return $('ok-txt').textContent = T.atrasou
         } catch {}
@@ -227,9 +227,10 @@
       try { sdk && sdk.cleanupAntifraud && sdk.cleanupAntifraud() } catch {}
       $('oferta').scrollIntoView({ behavior: 'smooth' })
     }
-    function entregar(arqs) {
+    function entregar(arqs, extras) {
       $('ok-txt').textContent = T.pronto
       $('arqs').innerHTML = arqs.map((a) => `<a class="btn" href="${esc(a)}" target="_blank" rel="noopener">${T.baixar} ${esc(decodeURIComponent(a.split('/').pop()))}</a>`).join('')
+        + (extras || []).map((x) => `<a class="btn zap" href="${esc(x.u)}" target="_blank" rel="noopener">${esc(x.t)}</a>`).join('')
     }
 
     $('ck').onsubmit = async (e) => {
