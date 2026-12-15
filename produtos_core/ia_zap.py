@@ -288,6 +288,38 @@ class IAZap:
         return n
 
 
+def ligar(app, f: Funil, conta: int, prompt: Callable[[dict], str], prefixo: str, flag: str, *, llm_base: str = "",
+          llm_key: str = "", modelo: str = "", bump: str = "zap", env: dict | None = None) -> IAZap:
+    """Liga a IA no WhatsApp num funil já registrado, lendo o ambiente do produto:
+    `{flag}`=1 vende o bump; `{prefixo}_CANAIS_URL`/`_CANAIS_TOKEN` (gateway); `{prefixo}_LLM_*` (Hermes); `IA_ZAP_ADMIN` (painel do
+    chip); `{prefixo}_ZAP_RENOVAR` e `_ZAP_RENOVAR_USD` (oferta avulsa de 30 dias na Cakto, também usada para renovar).
+    As rotas sobem mesmo com a venda desligada: o Lucas conecta o chip antes de ligar a flag."""
+    import os
+    e = (env if env is not None else os.environ).get
+    renovar = {k: v for k, v in {"BRL": e(f"{prefixo}_ZAP_RENOVAR", ""), "USD": e(f"{prefixo}_ZAP_RENOVAR_USD", "")}.items() if v}
+    ia = IAZap(f, conta, prompt, llm_base=llm_base or e(f"{prefixo}_LLM_BASE", "http://rt-hermes-produtos:8642/v1"),
+               llm_key=llm_key or e(f"{prefixo}_LLM_KEY", ""), modelo=modelo or e(f"{prefixo}_LLM_MODELO", "hermes-produtos"),
+               canais_url=e(f"{prefixo}_CANAIS_URL", "http://rt-gateway:8100"), canais_token=e(f"{prefixo}_CANAIS_TOKEN", ""),
+               webhook_base=f.base_url, bump=bump, renovar=renovar, admin_chave=e("IA_ZAP_ADMIN", ""), ligado=e(flag) == "1")
+    antes, links_antes, extra_antes = f.ativar_bump, f.links_entrega, f.webhook_extra
+
+    def ativar(lead: dict, codigo: str):
+        if antes:
+            antes(lead, codigo)
+        ia.ativar(lead, codigo)
+
+    def links(lead: dict) -> list:
+        lst = list(links_antes(lead) or []) if links_antes else []
+        lk = ia.link(lead)
+        return lst + ([lk] if lk else [])
+
+    def extra(corpo: dict) -> bool:
+        return ia.renovacao(corpo) or bool(extra_antes and extra_antes(corpo))
+
+    f.ativar_bump, f.links_entrega, f.webhook_extra = ativar, links, extra
+    return registrar_ia(app, ia)
+
+
 def registrar_ia(app, ia: IAZap) -> IAZap:
     """Rotas: webhook do gateway, painel do chip (admin) e o laço de aviso de vencimento."""
     from fastapi.responses import HTMLResponse, JSONResponse

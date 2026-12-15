@@ -79,3 +79,24 @@ def test_fluxo_ia_zap(tmp_path):
     assert f.db.um("SELECT ate FROM ia_assinantes")["ate"] > time.time() + 30 * 86400
     sem_sig = c.post("/hooks/ia-zap", content=b"{}", headers={"x-luar-timestamp": "1", "x-luar-signature": "x"})
     assert sem_sig.status_code == 401
+
+
+def test_ligar_le_ambiente_e_encadeia(tmp_path):
+    (tmp_path / "q").mkdir()
+    (tmp_path / "q" / "tt.json").write_text(json.dumps({"titulo": "T", "passos": []}), encoding="utf-8")
+    of = {"tt": {"principal": funil.Oferta("principal", "P", 9.9, "ofA"), "zap": funil.Oferta("zap", "IA", 14.9, "ofZ")}}
+    f = funil.Funil(produto="t", marca="M", pasta_quizzes=str(tmp_path / "q"), pasta_dados=str(tmp_path / "d"), ofertas=of,
+                    previa=lambda l: {}, gerar=lambda l, it: [], cakto=funil.Cakto("", ""), base_url="https://x", webhook_segredo="s")
+    chamadas = []
+    f.ativar_bump = lambda l, c: chamadas.append(c)
+    app = FastAPI(); funil.registrar(app, f)
+    env = {"PX_ZAP": "1", "PX_CANAIS_TOKEN": "tk", "IA_ZAP_ADMIN": "adm", "PX_ZAP_RENOVAR": "renBR"}
+    ia = ia_zap.ligar(app, f, 7200009, lambda l: "p", "PX", "PX_ZAP", env=env)
+    assert ia.ligado and ia.gw.url == "http://rt-gateway:8100/internal/channels" and ia.renovar == {"BRL": "renBR"}
+    assert ia.llm_base == "http://rt-hermes-produtos:8642/v1" and ia.webhook_base == "https://x"
+    l = f.criar_lead("tt", {}, {"nome": "Ana", "email": "a@b.co"})
+    f.ativar_bump(f.lead(l["lead"]), "zap")
+    assert chamadas == ["zap"] and f.db.um("SELECT 1 FROM ia_assinantes")
+    assert f.links_entrega(f.lead(l["lead"])) == []  # sem chip conectado, sem botão
+    assert f.webhook_extra({"event": "purchase_approved", "data": {"offer": {"id": "renBR"}, "customer": {"email": "a@b.co"}}})
+    assert not ia_zap.ligar(FastAPI(), f, 7200009, lambda l: "p", "PX", "PX_ZAP", env={}).ligado
