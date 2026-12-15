@@ -292,7 +292,7 @@ def ligar(app, f: Funil, conta: int, prompt: Callable[[dict], str], prefixo: str
           llm_key: str = "", modelo: str = "", bump: str = "zap", env: dict | None = None) -> IAZap:
     """Liga a IA no WhatsApp num funil já registrado, lendo o ambiente do produto:
     `{flag}`=1 vende o bump; `{prefixo}_CANAIS_URL`/`_CANAIS_TOKEN` (gateway); `{prefixo}_LLM_*` (Hermes); `IA_ZAP_ADMIN` (painel do
-    chip); `{prefixo}_ZAP_RENOVAR` e `_ZAP_RENOVAR_USD` (oferta avulsa de 30 dias na Cakto, também usada para renovar).
+    chip); `{prefixo}_WEBHOOK_BASE` (endereço interno que o gateway chama; padrão: base_url); `{prefixo}_ZAP_RENOVAR` e `_ZAP_RENOVAR_USD` (oferta avulsa de 30 dias na Cakto, também usada para renovar).
     As rotas sobem mesmo com a venda desligada: o Lucas conecta o chip antes de ligar a flag."""
     import os
     e = (env if env is not None else os.environ).get
@@ -300,7 +300,7 @@ def ligar(app, f: Funil, conta: int, prompt: Callable[[dict], str], prefixo: str
     ia = IAZap(f, conta, prompt, llm_base=llm_base or e(f"{prefixo}_LLM_BASE", "http://rt-hermes-produtos:8642/v1"),
                llm_key=llm_key or e(f"{prefixo}_LLM_KEY", ""), modelo=modelo or e(f"{prefixo}_LLM_MODELO", "hermes-produtos"),
                canais_url=e(f"{prefixo}_CANAIS_URL", "http://rt-gateway:8100"), canais_token=e(f"{prefixo}_CANAIS_TOKEN", ""),
-               webhook_base=f.base_url, bump=bump, renovar=renovar, admin_chave=e("IA_ZAP_ADMIN", ""), ligado=e(flag) == "1")
+               webhook_base=e(f"{prefixo}_WEBHOOK_BASE", "") or f.base_url, bump=bump, renovar=renovar, admin_chave=e("IA_ZAP_ADMIN", ""), ligado=e(flag) == "1")
     antes, links_antes, extra_antes = f.ativar_bump, f.links_entrega, f.webhook_extra
 
     def ativar(lead: dict, codigo: str):

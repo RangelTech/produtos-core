@@ -100,3 +100,4 @@ def test_ligar_le_ambiente_e_encadeia(tmp_path):
     assert f.links_entrega(f.lead(l["lead"])) == []  # sem chip conectado, sem botão
     assert f.webhook_extra({"event": "purchase_approved", "data": {"offer": {"id": "renBR"}, "customer": {"email": "a@b.co"}}})
     assert not ia_zap.ligar(FastAPI(), f, 7200009, lambda l: "p", "PX", "PX_ZAP", env={}).ligado
+    assert ia_zap.ligar(FastAPI(), f, 7200009, lambda l: "p", "PX", "PX_ZAP", env={"PX_WEBHOOK_BASE": "http://app:8000"}).webhook_base == "http://app:8000"
