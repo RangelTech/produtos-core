@@ -11,8 +11,10 @@ O cartão é tokenizado no navegador pelo SDK da Cakto: número e CVV nunca pass
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -252,6 +254,9 @@ class Funil:
     webhook_segredo: str = ""
     sdk_client_id: str = ""
     pixel_id: str = ""
+    # API de Conversões da Meta: a compra também sai do servidor (mesmo event_id do navegador, a Meta junta os dois).
+    # Vazio = lê META_CAPI_TOKEN do ambiente; sem token ou sem pixel não manda nada.
+    capi_token: str = ""
     tema: dict = field(default_factory=dict)
     whatsapp_suporte: str = ""
     # A API da Cakto aceita 1 item por cobrança: produto + adicionais viram uma oferta-combo cadastrada na Cakto.
@@ -269,6 +274,9 @@ class Funil:
         self.dir_entregas.mkdir(parents=True, exist_ok=True)
         self._entregando: set[str] = set()
         self._trava = threading.Lock()
+        self._capi_feitos: set[str] = set()
+        if not self.capi_token:
+            self.capi_token = os.environ.get("META_CAPI_TOKEN", "")
 
     # --------------------------------------------------------------- quiz
     def moeda(self, porta: str, lang: str, moeda: str = "") -> str:
@@ -302,12 +310,17 @@ class Funil:
         q["pagamento_ativo"] = self.cakto.ligado
         return q
 
-    def criar_lead(self, porta: str, respostas: dict, dados: dict, origem: str = "", lang: str = "pt", moeda: str = "") -> dict:
+    def criar_lead(self, porta: str, respostas: dict, dados: dict, origem: str = "", lang: str = "pt", moeda: str = "",
+                   meta: dict | None = None) -> dict:
         q = self.quiz(porta, lang, moeda)  # valida a porta
         if not isinstance(respostas, dict) or not isinstance(dados, dict):
             raise FunilErro("Respostas inválidas.")
         dados = {k: str(v)[:200] for k, v in dados.items() if not str(k).startswith("_")}
         dados["_lang"], dados["_moeda"] = q["lang"], q["moeda"]
+        for k in ("fbp", "fbc"):  # cookies do Pixel: ligam a compra do servidor ao clique no anúncio
+            v = str((meta or {}).get(k) or "")[:200]
+            if re.fullmatch(r"fb\.\d\.\d+\.[\w.-]+", v):
+                dados["_" + k] = v
         respostas = {str(k)[:60]: (v if isinstance(v, (list, int, float)) else str(v)[:300]) for k, v in respostas.items()}
         lid = secrets.token_urlsafe(12)
         lead = {"id": lid, "porta": porta, "respostas": respostas, "dados": dados, "lang": q["lang"]}
@@ -332,8 +345,10 @@ class Funil:
 
     # --------------------------------------------------------------- pagamento
     def pagar(self, lid: str, itens: list[str], metodo: str, cliente: dict, fingerprint: str, ip: str = "",
-              card_token: str = "", antifraude: str = "") -> dict:
+              card_token: str = "", antifraude: str = "", ua: str = "") -> dict:
         lead = self.lead(lid)
+        if ip or ua:  # vão junto na compra da API de Conversões
+            lead["dados"].update({k: v for k, v in (("_ip", ip[:60]), ("_ua", ua[:400])) if v})
         try:
             return self._pagar(lead, itens, metodo, cliente, fingerprint, ip, card_token, antifraude)
         except FunilErro as e:
@@ -434,6 +449,12 @@ class Funil:
             self.db.ex("UPDATE funil_pedidos SET status='paid', pago_em=? WHERE id=?", time.time(), pid)
         elif not r["pago_em"]:
             self.db.ex("UPDATE funil_pedidos SET pago_em=? WHERE id=?", time.time(), pid)
+        if not r["pago_em"] and self.pixel_id and self.capi_token:
+            with self._trava:
+                novo = pid not in self._capi_feitos
+                self._capi_feitos.add(pid)
+            if novo:
+                threading.Thread(target=self._capi_compra, args=(pid,), daemon=True).start()
         with self._trava:
             if r["entregue_em"] or pid in self._entregando:
                 return
@@ -481,6 +502,44 @@ class Funil:
         finally:
             with self._trava:
                 self._entregando.discard(pid)
+
+    def capi_evento(self, pid: str) -> dict:
+        """Evento Purchase da API de Conversões (dado pessoal só em SHA-256, como a Meta pede)."""
+        r = self.db.um("SELECT * FROM funil_pedidos WHERE id=?", pid)
+        lead = self.lead(r["lead"])
+        d = lead["dados"]
+        h = lambda v: hashlib.sha256(v.strip().lower().encode()).hexdigest()  # noqa: E731
+        nome = (d.get("nome") or "").split()
+        ud = {"external_id": [h(lead["id"])]}
+        if d.get("email"):
+            ud["em"] = [h(d["email"])]
+        if so_digitos(d.get("whatsapp")):
+            ud["ph"] = [h(so_digitos(d["whatsapp"]))]
+        if nome:
+            ud["fn"] = [h(nome[0])]
+        if len(nome) > 1:
+            ud["ln"] = [h(nome[-1])]
+        if lead["moeda"] == "BRL":
+            ud["country"] = [h("br")]
+        for k, c in (("_ip", "client_ip_address"), ("_ua", "client_user_agent"), ("_fbp", "fbp"), ("_fbc", "fbc")):
+            if d.get(k):
+                ud[c] = d[k]
+        return {"event_name": "Purchase", "event_time": int(r["pago_em"] or time.time()), "event_id": pid,
+                "action_source": "website", "event_source_url": f"{self.base_url}/q/{lead['porta']}", "user_data": ud,
+                "custom_data": {"value": float(r["valor"] or 0), "currency": lead["moeda"], "content_name": lead["porta"],
+                                "content_ids": json.loads(r["itens"] or "[]"), "content_type": "product", "order_id": pid}}
+
+    def _capi_compra(self, pid: str) -> None:
+        try:
+            corpo = {"data": [self.capi_evento(pid)]}
+            if os.environ.get("META_CAPI_TESTE"):  # código de teste do Gerenciador de Eventos
+                corpo["test_event_code"] = os.environ["META_CAPI_TESTE"]
+            resp = httpx.post(f"https://graph.facebook.com/v21.0/{self.pixel_id}/events",
+                              params={"access_token": self.capi_token}, json=corpo, timeout=20)
+            if resp.status_code >= 400:
+                log.warning("CAPI compra %s: HTTP %s %s", pid, resp.status_code, resp.text[:300])
+        except Exception as e:  # nunca atrapalha a entrega
+            log.warning("CAPI compra %s falhou: %s", pid, e)
 
     def arquivo(self, token: str, nome: str) -> Path:
         if not re.fullmatch(r"[\w-]{10,40}", token or "") or not re.fullmatch(r"[\w.-]{1,80}", nome or ""):
@@ -567,7 +626,7 @@ def registrar(app, f: Funil) -> Funil:
             b = await request.json()
             return f.criar_lead(str(b.get("porta") or ""), b.get("respostas") or {}, b.get("dados") or {},
                                 str(b.get("origem") or request.headers.get("referer") or ""), str(b.get("lang") or "pt"),
-                                str(b.get("moeda") or ""))
+                                str(b.get("moeda") or ""), b.get("meta") if isinstance(b.get("meta"), dict) else None)
         except FunilErro as e:
             return erro(e)
         except ValueError:
@@ -581,7 +640,8 @@ def registrar(app, f: Funil) -> Funil:
             ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "")).split(",")[0].strip()
             return await run_in_threadpool(f.pagar, str(b.get("lead") or ""), b.get("itens") or [], str(b.get("metodo") or ""),
                                            b.get("cliente") or {}, str(b.get("fingerprint") or ""), ip,
-                                           str(b.get("card_token") or ""), str(b.get("antifraude") or ""))
+                                           str(b.get("card_token") or ""), str(b.get("antifraude") or ""),
+                                           request.headers.get("user-agent") or "")
         except FunilErro as e:
             return erro(e)
         except ValueError:

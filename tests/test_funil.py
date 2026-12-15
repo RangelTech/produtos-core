@@ -126,3 +126,49 @@ def test_global_ingles_em_dolar_so_cartao(tmp_path):
     assert r["valor"] == 7.8
     pt = c.get("/api/funil/quiz/teste").json()
     assert pt["moeda"] == "BRL" and pt["ofertas"][0]["preco"] == 9.9
+
+
+def test_compra_vai_para_api_de_conversoes(tmp_path, monkeypatch):
+    enviados = []
+    monkeypatch.setattr(funil.httpx, "post", lambda url, **kw: enviados.append((url, kw)) or httpx.Response(200, json={}))
+    estado = {}
+    c, f = montar(tmp_path, estado)
+    f.pixel_id, f.capi_token = "123", "tok"
+    l = c.post("/api/funil/lead", json={"porta": "teste", "respostas": {"x": "a"}, "dados": {"nome": "Ana Souza", "email": "A@b.co", "_fbp": "x"},
+                                        "meta": {"fbp": "fb.1.1700000000.999", "fbc": "lixo"}}).json()
+    p = c.post("/api/funil/pagar", json={"lead": l["lead"], "itens": [], "metodo": "pix", "fingerprint": "abcdefgh12",
+                                         "cliente": {"nome": "Ana Souza", "email": "a@b.co", "whatsapp": "62999998888", "cpf": CPF}},
+               headers={"user-agent": "Navegador/1.0"}).json()
+    estado["status"] = "paid"
+    esperar_entrega(c, p["id"])
+    c.get(f"/api/funil/status/{p['id']}")  # segunda confirmação não manda de novo
+    for _ in range(50):
+        if enviados:
+            break
+        time.sleep(0.05)
+    assert len(enviados) == 1
+    url, kw = enviados[0]
+    assert url.endswith("/123/events") and kw["params"]["access_token"] == "tok"
+    ev = kw["json"]["data"][0]
+    assert ev["event_name"] == "Purchase" and ev["event_id"] == p["id"] and ev["custom_data"]["value"] == 9.9
+    ud = ev["user_data"]
+    import hashlib
+    assert ud["em"] == [hashlib.sha256(b"a@b.co").hexdigest()]
+    assert ud["fbp"] == "fb.1.1700000000.999" and "fbc" not in ud  # cookie inválido não passa
+    assert ud["client_user_agent"] == "Navegador/1.0" and "Ana" not in json.dumps(ud)
+
+
+def test_sem_token_nao_manda_conversao(tmp_path, monkeypatch):
+    enviados = []
+    monkeypatch.setattr(funil.httpx, "post", lambda url, **kw: enviados.append(url))
+    monkeypatch.delenv("META_CAPI_TOKEN", raising=False)
+    estado = {}
+    c, f = montar(tmp_path, estado)
+    f.pixel_id = "123"
+    l = c.post("/api/funil/lead", json={"porta": "teste", "respostas": {"x": "a"}, "dados": {"nome": "Ana Souza", "email": "a@b.co"}}).json()
+    p = c.post("/api/funil/pagar", json={"lead": l["lead"], "itens": [], "metodo": "pix", "fingerprint": "abcdefgh12",
+                                         "cliente": {"nome": "Ana Souza", "email": "a@b.co", "whatsapp": "62999998888", "cpf": CPF}}).json()
+    estado["status"] = "paid"
+    esperar_entrega(c, p["id"])
+    time.sleep(0.2)
+    assert enviados == []

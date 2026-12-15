@@ -20,7 +20,10 @@
   try { fp = localStorage.getItem('funil_fp') || '' } catch {}
   if (!fp) { fp = (crypto.randomUUID ? crypto.randomUUID() : Date.now() + Math.random().toString(16).slice(2)).replace(/[^\w-]/g, ''); try { localStorage.setItem('funil_fp', fp) } catch {} }
 
-  const px = (ev, dados) => { try { window.fbq && fbq('track', ev, dados || {}) } catch {} }
+  const px = (ev, dados, eid) => { try { window.fbq && fbq('track', ev, dados || {}, eid ? { eventID: eid } : undefined) } catch {} }
+  const cookie = (k) => (document.cookie.match('(?:^|; )' + k + '=([^;]*)') || [])[1] || ''
+  // cookies do Pixel vão para o servidor: a compra enviada pela API de Conversões se liga ao clique no anúncio
+  const metaIds = () => { const fbclid = params.get('fbclid'); return { fbp: cookie('_fbp'), fbc: cookie('_fbc') || (fbclid ? 'fb.1.' + Date.now() + '.' + fbclid : '') } }
   const sub = (t) => esc(t).replace(/\{nome\}/g, esc((D.nome || R.nome || '').split(' ')[0] || ''))
   const progresso = () => { const n = passos.filter(visivel).length; const k = passos.slice(0, i).filter(visivel).length; document.getElementById('progresso').style.width = Math.min(100, Math.round(100 * k / Math.max(1, n))) + '%' }
   const visivel = (p) => !p.se || [].concat(R[p.se.id] || []).some((v) => p.se.em.includes(v))
@@ -137,7 +140,7 @@
     document.getElementById('progresso').style.width = '100%'
     app.innerHTML = `<section class="tela"><div class="carregando-ini">${T.montando}</div></section>`
     try {
-      const r = await fetch('/api/funil/lead', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ porta, respostas: R, dados: D, origem: params.toString().slice(0, 200), lang: Q.lang || LANG, moeda: MOEDA }) })
+      const r = await fetch('/api/funil/lead', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ porta, respostas: R, dados: D, origem: params.toString().slice(0, 200), lang: Q.lang || LANG, moeda: MOEDA, meta: metaIds() }) })
       const j = await r.json(); if (!r.ok) throw new Error(j.detail || 'erro')
       lead = j.lead; previa = j.previa; resultado()
     } catch (e) { app.innerHTML = `<section class="tela"><h2>${T.ops}</h2><p class="sub">${esc(e.message)}</p><button class="btn" onclick="location.reload()">${T.refazer}</button></section>` }
@@ -213,17 +216,17 @@
         await new Promise((r) => setTimeout(r, k < 3 ? 2500 : 4000))
         try {
           const s = await fetch('/api/funil/status/' + id).then((r) => r.json())
-          if (s.pago) { sucesso(); if (s.arquivos && s.arquivos.length) return entregar(s.arquivos, s.extras || []) }
+          if (s.pago) { sucesso(id); if (s.arquivos && s.arquivos.length) return entregar(s.arquivos, s.extras || []) }
           if (s.recusado) { $('v-pix').hidden = true; $('ck').hidden = false; return msg(T.recusado, true) }
           if (s.erro) return $('ok-txt').textContent = T.atrasou
         } catch {}
       }
     }
     let pagou = false
-    function sucesso() {
+    function sucesso(pid) {
       if (pagou) return; pagou = true
       $('ck').hidden = true; $('v-pix').hidden = true; $('v-ok').hidden = false
-      px('Purchase', { value: total(), currency: MOEDA, content_name: porta })
+      px('Purchase', { value: total(), currency: MOEDA, content_name: porta }, pid)  // mesmo event_id da compra do servidor
       try { sdk && sdk.cleanupAntifraud && sdk.cleanupAntifraud() } catch {}
       $('oferta').scrollIntoView({ behavior: 'smooth' })
     }
@@ -255,7 +258,7 @@
         const r = await fetch('/api/funil/pagar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) })
         const j = await r.json().catch(() => ({}))
         if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : T.falhou)
-        if (['paid', 'authorized'].includes(j.status)) { sucesso(); return esperar(j.id) }
+        if (['paid', 'authorized'].includes(j.status)) { sucesso(j.id); return esperar(j.id) }
         if (j.pix) { $('vpix').textContent = j.valor ? T.valorPix + brl(j.valor) : ''; $('qr').innerHTML = j.pix.qr_svg || ''; $('qr').hidden = !j.pix.qr_svg; $('copia').value = j.pix.copia_e_cola; $('ck').hidden = true; $('v-pix').hidden = false; $('oferta').scrollIntoView({ behavior: 'smooth' }); return esperar(j.id) }
         if (['declined', 'refused'].includes(j.status)) throw new Error(T.bancoNao)
         if (j.id) { msg(T.analise); return esperar(j.id) }
