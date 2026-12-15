@@ -69,7 +69,8 @@
   function escolha(p) {
     app.innerHTML = `<section class="tela"><h2>${sub(p.pergunta)}</h2>${p.ajuda ? `<p class="ajuda">${sub(p.ajuda)}</p>` : ''}
       <div class="opcoes ${p.grade ? 'grade' : ''}">${p.opcoes.map((o, k) => `<button class="op" data-k="${k}">${o.e ? `<span class="ic">${esc(o.e)}</span>` : ''}<span>${esc(o.t)}${o.d ? `<small>${esc(o.d)}</small>` : ''}</span></button>`).join('')}</div>${btnVoltar()}</section>`
-    app.querySelectorAll('.op').forEach((b) => b.onclick = () => { b.classList.add('sel'); R[p.id] = p.opcoes[+b.dataset.k].v; setTimeout(avancar, 220) })
+    let foi = false  // toque duplo não pula a próxima pergunta
+    app.querySelectorAll('.op').forEach((b) => b.onclick = () => { if (foi) return; foi = true; b.classList.add('sel'); R[p.id] = p.opcoes[+b.dataset.k].v; setTimeout(avancar, 220) })
     ligarVoltar()
   }
   function multi(p) {
@@ -165,7 +166,7 @@
           <p class="msg" id="msg"></p>
           <div class="seguro"><span>Pagamento seguro</span><span>Entrega na hora</span><span>${esc(res.garantia_curta || 'Garantia de 7 dias')}</span></div>
         </form>
-        <div id="v-pix" class="pix" hidden><h2>Pague com Pix</h2><p class="ajuda">Abra o app do banco, escolha Pix copia e cola ou leia o QR.</p><div class="qr" id="qr"></div><textarea id="copia" readonly></textarea><button class="btn" id="copiar" type="button">Copiar código Pix</button><div class="espera"><i></i>Esperando o pagamento… a entrega aparece aqui sozinha</div></div>
+        <div id="v-pix" class="pix" hidden><h2>Pague com Pix</h2><p class="valor-pix" id="vpix"></p><p class="ajuda">Abra o app do banco, escolha Pix copia e cola ou leia o QR.</p><div class="qr" id="qr"></div><textarea id="copia" readonly></textarea><button class="btn" id="copiar" type="button">Copiar código Pix</button><div class="espera"><i></i>Esperando o pagamento… a entrega aparece aqui sozinha</div></div>
         <div id="v-ok" class="ok" hidden><div class="check"></div><h2>Pagamento aprovado!</h2><p class="sub" id="ok-txt">Gerando o seu material…</p><div class="arquivos" id="arqs"></div></div>
       </div>` : ''}
       ${res.garantia ? `<div class="garantia"><div><b>Garantia</b><br>${esc(res.garantia)}</div></div>` : ''}
@@ -245,7 +246,7 @@
         const j = await r.json().catch(() => ({}))
         if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : 'Não deu para concluir o pagamento. Tenta de novo.')
         if (['paid', 'authorized'].includes(j.status)) { sucesso(); return esperar(j.id) }
-        if (j.pix) { $('qr').innerHTML = j.pix.qr_svg || ''; $('qr').hidden = !j.pix.qr_svg; $('copia').value = j.pix.copia_e_cola; $('ck').hidden = true; $('v-pix').hidden = false; $('oferta').scrollIntoView({ behavior: 'smooth' }); return esperar(j.id) }
+        if (j.pix) { $('vpix').textContent = j.valor ? 'Valor do Pix: ' + brl(j.valor) : ''; $('qr').innerHTML = j.pix.qr_svg || ''; $('qr').hidden = !j.pix.qr_svg; $('copia').value = j.pix.copia_e_cola; $('ck').hidden = true; $('v-pix').hidden = false; $('oferta').scrollIntoView({ behavior: 'smooth' }); return esperar(j.id) }
         if (['declined', 'refused'].includes(j.status)) throw new Error('O banco não aprovou esse cartão. Tenta outro ou paga com Pix.')
         if (j.id) { msg('Pagamento em análise. Avisamos por e-mail assim que aprovar.'); return esperar(j.id) }
         throw new Error('Não deu para concluir o pagamento. Tenta de novo.')

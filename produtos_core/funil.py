@@ -192,6 +192,9 @@ class Funil:
     pixel_id: str = ""
     tema: dict = field(default_factory=dict)
     whatsapp_suporte: str = ""
+    # A API da Cakto aceita 1 item por cobrança: produto + adicionais viram uma oferta-combo cadastrada na Cakto.
+    # porta -> {"ano2027+zap": "<oferta>"}; a chave é a lista de adicionais em ordem alfabética, unida por "+".
+    combos: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def __post_init__(self):
         self.db = Banco(str(Path(self.pasta_dados) / "funil.db"))
@@ -264,7 +267,11 @@ class Funil:
         if not re.fullmatch(r"[\w-]{8,120}", fingerprint or ""):
             raise FunilErro("Recarrega a página e tenta de novo.")
         tel = telefone_e164(cliente.get("whatsapp") or lead["dados"].get("whatsapp"))
-        corpo = {"paymentMethod": metodo, "items": [{"offerId": catalogo[i].oferta_cakto, "quantity": 1} for i in itens],
+        extras = "+".join(sorted(itens[1:]))
+        oferta = catalogo["principal"].oferta_cakto if not extras else (self.combos.get(lead["porta"]) or {}).get(extras)
+        if not oferta:
+            raise FunilErro("Essa combinação não está disponível. Desmarca um dos adicionais e tenta de novo.")
+        corpo = {"paymentMethod": metodo, "items": [{"offerId": oferta, "quantity": 1}],
                  "customer": {"name": nome, "email": email, "phone": tel, "fingerprint": fingerprint, "docType": "cpf",
                               "docNumber": so_digitos(cliente.get("cpf")), **({"ip": ip} if ip else {})}}
         if metodo == "credit_card":
@@ -281,7 +288,10 @@ class Funil:
         pid = str(p.get("id") or "")
         if not pid:
             raise FunilErro("Não deu para concluir o pagamento. Tenta de novo.", 502)
-        valor = round(sum(catalogo[i].preco for i in itens), 2)
+        try:  # a Cakto pode somar taxa ao Pix: vale o que ela cobrou
+            valor = round(float(p.get("amount")), 2)
+        except (TypeError, ValueError):
+            valor = round(sum(catalogo[i].preco for i in itens), 2)
         pix = (p.get("pix") or {}).get("qrCode") or ""
         dados = dict(lead["dados"], nome=nome, email=email, whatsapp=tel)
         self.db.ex("UPDATE funil_leads SET dados=? WHERE id=?", json.dumps(dados, ensure_ascii=False), lid)

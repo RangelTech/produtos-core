@@ -99,3 +99,5 @@ h2{font-size:clamp(24px,6vw,30px);margin:6px 0 12px}
 .carregando-ini{text-align:center;color:var(--apagado);padding:60px 0}
 [hidden]{display:none!important}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.valor-pix { font-family: var(--titulo, inherit); font-size: 22px; font-weight: 700; color: var(--cor2); margin: 4px 0 6px; }

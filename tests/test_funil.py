@@ -28,6 +28,7 @@ def montar(tmp_path, estado, ativados=None, emails=None):
     f = funil.Funil(produto="t", marca="Marca", pasta_quizzes=str(tmp_path / "q"), pasta_dados=str(tmp_path / "d"), ofertas=of,
                     previa=lambda l: {"titulo": "Oi " + l["dados"].get("nome", "")}, gerar=lambda l, it: [("plano.pdf", b"%PDF-1.4 x", "application/pdf")],
                     cakto=funil.Cakto("id", "sec", transport=cakto_falsa(estado)), base_url="https://x", webhook_segredo="s3",
+                    combos={"teste": {"zap": "ofAZ"}},
                     enviar_email=(lambda to, a, h: emails.append((to, a))) if emails is not None else None,
                     ativar_bump=(lambda l, i: ativados.append(i)) if ativados is not None else None)
     app = FastAPI(); funil.registrar(app, f)
@@ -54,7 +55,7 @@ def test_fluxo_completo_pix(tmp_path):
     p = c.post("/api/funil/pagar", json={"lead": l["lead"], "itens": ["zap", "naoexiste"], "metodo": "pix", "fingerprint": "abcdefgh12",
                                          "cliente": {"nome": "Ana Souza", "email": "a@b.co", "whatsapp": "62999998888", "cpf": CPF}}).json()
     assert p["pix"]["copia_e_cola"] == "000201PIX" and p["valor"] == 24.8
-    assert [i["offerId"] for i in estado["corpo"]["items"]] == ["ofA", "ofZ"]
+    assert [i["offerId"] for i in estado["corpo"]["items"]] == ["ofAZ"]  # 1 item por cobrança: oferta-combo
     assert c.get(f"/api/funil/status/{p['id']}").json()["pago"] is False
     estado["status"] = "paid"
     s = esperar_entrega(c, p["id"])
@@ -84,3 +85,13 @@ def test_validacoes(tmp_path):
                                          "cliente": {"nome": "Ana Souza", "email": "a@b.co", "whatsapp": "62999998888", "cpf": "11111111111"}})
     assert r.status_code == 400 and "CPF" in r.json()["detail"]
     assert c.get("/e/../../etc/passwd").status_code == 404
+
+
+def test_combo_inexistente_da_erro_claro(tmp_path):
+    estado = {}
+    c, f = montar(tmp_path, estado)
+    f.combos = {}
+    l = c.post("/api/funil/lead", json={"porta": "teste", "respostas": {"x": "a"}, "dados": {"nome": "Ana Souza", "email": "a@b.co"}}).json()
+    r = c.post("/api/funil/pagar", json={"lead": l["lead"], "itens": ["zap"], "metodo": "pix", "fingerprint": "abcdefgh12",
+                                         "cliente": {"nome": "Ana Souza", "email": "a@b.co", "whatsapp": "62999998888", "cpf": CPF}})
+    assert r.status_code == 400 and "combinação" in r.json()["detail"]
